@@ -1114,11 +1114,6 @@
       "sha256": "aa23d047472ff29a7c67f30cffad5312d44d3483a84637343d50acbdf8015aff"
     },
     {
-      "path": "vendor/channel-pack/pack.js.orig",
-      "bytes": 2629042,
-      "sha256": "7586228630f510f8340ab94fc5bf3330724bd9a2c2b6a5c9f742b9347a40b839"
-    },
-    {
       "path": "vendor/channel-pack/package.json",
       "bytes": 6795,
       "sha256": "7b7a8b6fe7f04db6b7a568e03ffb28831fdc3c551d6427d4255d7d5265a65284"
@@ -1127,11 +1122,6 @@
       "path": "vendor/channel-pack/qoder-auth-wasm.wasm",
       "bytes": 298606,
       "sha256": "6419471effa631519def7797d76d7ede38b9fcfa9a83c2148c8ef5d43355b43d"
-    },
-    {
-      "path": "vendor/channel-pack/tsconfig.json",
-      "bytes": 424,
-      "sha256": "2ebe3782243913ccd9d763181f1b9ec6fbddf277c863c86b9ce8a0b9e8f0f92a"
     }
   ],
   "omitted": [
