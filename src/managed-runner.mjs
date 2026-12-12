@@ -48,7 +48,7 @@ lines.once('line', async line => {
       }
     }
     service = await startStandalone({ dataDir: settings.dataDir, port: settings.port,
-      channelBusiness, refresh: settings.refresh !== false, eacCredential: eacSource.credentialOf, eacSetup: eacSource.setup,
+      channelBusiness, refresh: settings.refresh !== false, eacCredential: eacSource.credentialOf,
       logger: { info() {}, warn() {}, error() {} } });
     consoleHandoff = await createConsoleHandoff(service, settings.consolePort);
     if (process.stdin.readableEnded) return stop();

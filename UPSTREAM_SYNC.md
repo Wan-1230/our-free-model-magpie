@@ -1,8 +1,51 @@
 # Upstream Maintenance
 
-Target repository: `mu-zi-lee/magpie-our-free-model`, branch `main`.
+Target repository: `mu-zi-lee/our-free-model-magpie`, branch `main`.
 Source: `Ebony-Vinyl/dsh-our-free-model`.
 The source snapshot, not this document, is authoritative: `vendor/ofm/UPSTREAM.json`.
+
+## 1.0.0 - 2026-12-13
+
+Upgraded the embedded runtime from upstream 2.2.0 to **3.0.5** (tag `v3.0.5`,
+commit `301e10333e1bd86fbe6fbaf086641842a82c9ee7`). 320 commits separate the two
+pins.
+
+Adopted:
+
+- The whole 3.0.5 runtime closure (163 files) plus the assets it reads by path.
+  Every file is recorded in `vendor/ofm/UPSTREAM.json` with its byte count and
+  SHA-256, so the manifest still proves what came from upstream.
+- Upstream 3.0.5 already carries every correction this plugin used to port at
+  runtime: embedded 4xx classification, tool-block streaming completion, the
+  continuation size estimate, TRAE prompt-cache accounting, the uid-derived
+  TRAE chat device id, and the 60-second soft-rate cooldown. Those patch scripts
+  and their tests were deleted rather than kept as no-ops.
+- The upstream channel set shrank from thirteen channels to ten: WorkBuddy,
+  CodeBuddy and CodeArts are no longer offered, matching the upstream policy
+  filter. The WorkBuddy conversation-gate patch and the Gemini/WeChat runtime
+  default handling that existed only for the old bundle are therefore gone.
+
+Adaptations kept (all in `scripts/`):
+
+- `ofm-magpie-host-patch.mjs` — the guest role. It removes the embedded
+  `createMagpieEngine`/`createMagpieModels` construction, restores the
+  `channelBusiness` and `eacCredential` injection points 3.0.5 dropped, and
+  restores the port-ratchet guard 3.0.5 regressed.
+- `ofm-google-config-patch.mjs` — blanks the embedded Google/WeChat OAuth
+  defaults and replaces `src/vault.js` with an empty stub. `vault-data.js` and
+  `vault-anchor.js` are never distributed.
+
+Not shipped:
+
+- `vendor/magpie/bin` (101.9 MB) and `src/engine-parts` (42.1 MB of shards).
+  Distributing them would exceed GitHub's 100 MB per-file limit and, more
+  importantly, would start a second nested Magpie inside this host.
+- `vendor/channel-pack/src` — TypeScript sources the runtime never loads.
+
+Validation: `npm run check` passes; `npm test` is 226 passed, 0 failed, 14
+skipped (the skips are the pre-existing opt-in live/host suites). A real boot
+against this machine's account data registered all ten providers and published
+71 channel model rows (26 of them TRAE).
 
 ## 0.9.1 - 2026-10-14
 

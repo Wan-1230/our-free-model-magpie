@@ -10,6 +10,7 @@
  * @module src/messages.js
  */
 
+import crypto from 'node:crypto'
 import { MAX_TOOL_NAME_LEN, baseModelId, restoreToolName } from './upstream.js'
 
 /** Content types an image lane can carry, matched against the verified media type. */
@@ -49,6 +50,7 @@ function hasBlocks(blocks, type) {
 /** A user image block's data URL, or undefined when it cannot travel. */
 function imageDataUrl(block, resolveImage) {
   if (block?.offloaded === true) return undefined
+  if (block.forwardImage === true) return block.attachment.url
   return resolveImage?.(block.attachment) ?? (typeof block.attachment?.url === 'string' ? block.attachment.url : undefined)
 }
 
@@ -156,8 +158,8 @@ function callIdOf(message) {
 /**
  * Project harness messages onto OpenAI Chat Completions.
  *
- * Assistant reasoning is never replayed upstream; only visible text and tool
- * calls are. Tool results are first-class `role: 'tool'` messages keyed by the
+ * Forwarded Chat reasoning_content is preserved, including explicit empty strings.
+ * Internal reasoning blocks are not projected. Tool results are first-class `role: 'tool'` messages keyed by the
  * provider call id they answer.
  */
 export function toChatMessages(messages, resolveImage, warnings) {
@@ -205,7 +207,7 @@ export function toChatMessages(messages, resolveImage, warnings) {
           if (block?.type === 'text' && block.text) parts.push({ type: 'text', text: block.text })
           else if (block?.type === 'image') {
             const url = imageDataUrl(block, resolveImage)
-            if (url !== undefined) parts.push({ type: 'image_url', image_url: { url } })
+            if (url !== undefined) parts.push({ type: 'image_url', image_url: { url, ...(block.detail === undefined ? {} : { detail: block.detail }) } })
             else if (warnings) warnings.push('image-dropped')
           }
         }
@@ -233,8 +235,14 @@ export function toChatMessages(messages, resolveImage, warnings) {
             })
           }
         }
-        if (!text && calls.length === 0) break
+        // An assistant turn that produced nothing but reasoning still has to
+        // reach the wire: dropping it here erased the very reasoning_content
+        // the docstring promises to preserve (thinking models whose visible
+        // answer was empty), and the model lost its own previous-turn chain of
+        // thought on every later turn of the conversation.
+        if (!text && calls.length === 0 && typeof message.reasoning_content !== 'string') break
         const entry = { role: 'assistant', content: text || null }
+        if (typeof message.reasoning_content === 'string') entry.reasoning_content = message.reasoning_content
         if (calls.length > 0) entry.tool_calls = calls
         out.push(entry)
         break
@@ -395,16 +403,90 @@ export function toResponseInput(messages, resolveImage, warnings) {
   return out
 }
 
+/** Normalise a Responses tool/namespace name: trim and reject empty strings. */
+export function normalizeToolName(value) {
+  if (typeof value !== 'string') return undefined
+  const trimmed = value.trim()
+  return trimmed.length > 0 ? trimmed : undefined
+}
+
+/** Deterministic flat name for a namespaced Responses function tool (<= 64 chars). */
+export function flatNamespaceToolName(namespace, name) {
+  const flat = `${namespace}__${name}`
+  if (flat.length <= 64) return flat
+  const digest = crypto.createHash('sha256').update(flat).digest('hex').slice(0, 8)
+  return `${flat.slice(0, 55)}_${digest}`
+}
+
+/**
+ * Flatten Responses `type: 'namespace'` tool groups into top-level function
+ * declarations and return the reverse lookup map back to `{ namespace, name }`.
+ */
+export function flattenResponsesTools(tools) {
+  const list = []
+  const nsMap = new Map()
+  const used = new Set()
+  const pushTool = (name, source) => {
+    if (used.has(name)) return false
+    used.add(name)
+    const parameters = source?.parameters && typeof source.parameters === 'object' && !Array.isArray(source.parameters)
+      ? source.parameters
+      : { type: 'object', properties: {} }
+    const description = typeof source?.description === 'string' ? source.description : ''
+    list.push({ name, description, parameters })
+    return true
+  }
+  for (const entry of Array.isArray(tools) ? tools : []) {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue
+    if (entry.type === 'namespace') {
+      const namespace = normalizeToolName(entry.name)
+      if (namespace === undefined || !Array.isArray(entry.tools)) continue
+      for (const child of entry.tools) {
+        if (!child || typeof child !== 'object' || Array.isArray(child)) continue
+        if (child.type !== undefined && child.type !== 'function') continue
+        const source = child.function && typeof child.function === 'object' && !Array.isArray(child.function)
+          ? child.function
+          : child
+        const childName = normalizeToolName(source?.name)
+        if (childName === undefined) continue
+        const flat = flatNamespaceToolName(namespace, childName)
+        if (pushTool(flat, source)) nsMap.set(flat, { namespace, name: childName })
+      }
+      continue
+    }
+    if (typeof entry.type === 'string' && entry.type !== '' && entry.type !== 'function') continue
+    const source = entry.function && typeof entry.function === 'object' && !Array.isArray(entry.function)
+      ? entry.function
+      : entry
+    const name = normalizeToolName(source?.name)
+    if (name === undefined) continue
+    pushTool(name, source)
+  }
+  return { tools: list, nsMap }
+}
+
+/** Restore a flattened namespace tool call back to `{ name, namespace? }`. */
+export function restoreResponsesToolName(name, nsMap) {
+  if (typeof name !== 'string' || name === '') return { name: '' }
+  const entry = nsMap?.get(name)
+  return entry === undefined ? { name } : { name: entry.name, namespace: entry.namespace }
+}
+
 /** Harness tool schemas -> the shape each provider expects. */
 export function toToolDefs(tools, style) {
   const list = []
+  const expanded = []
   for (const tool of tools ?? []) {
+    if (tool?.type === 'namespace') expanded.push(...flattenResponsesTools([tool]).tools)
+    else expanded.push(tool)
+  }
+  for (const tool of expanded) {
     // Both spellings have to work here. The harness hands over flat
     // `{name, description, parameters}` defs, but a caller that already speaks
     // OpenAI — the forward listener's own caller, or anything re-feeding this
     // with `{type:'function', function:{…}}` — used to lose every tool to the
     // `if (!name) continue` below, silently: the request went upstream with an
-    // empty tool list and only the fingerprint quartet's decoys came back.
+    // empty tool list and only the fingerprint gate's placeholders came back.
     const source = tool && typeof tool.function === 'object' && tool.function !== null && !Array.isArray(tool.function)
       ? tool.function
       : tool

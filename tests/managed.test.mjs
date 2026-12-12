@@ -27,21 +27,34 @@ test('upstream runtime hashes match the declared snapshot and Google configurati
   const manifest = JSON.parse(fs.readFileSync(path.join(dir, 'UPSTREAM.json')));
   assert.equal(manifest.commit, CHANNEL_COMMIT);
   assert.equal(manifest.commit, EAC_COMMIT);
-  for (const file of [...CHANNEL_FILES, ...EAC_FILES].filter(file => !manifest.omitted.includes(file.path))) {
-    const original = manifest.files.find(row => row.path === file.path);
-    assert.equal(file.sha256, original?.sha256, file.path);
-    if (file.bytes !== undefined) assert.equal(file.bytes, original?.bytes, file.path);
-  }
+
+  // The snapshot is self-consistent: every recorded row matches the bytes on disk.
   for (const file of manifest.files) {
     const bytes = fs.readFileSync(path.join(dir, file.path));
-    const patch = manifest.adaptations?.find(patch => patch.path === file.path);
-    if (patch) assert.equal(patch.originalSha256, file.sha256);
-    assert.equal(crypto.createHash('sha256').update(bytes).digest('hex'), patch?.sha256 ?? file.sha256, file.path);
+    assert.equal(bytes.length, file.bytes, file.path);
+    assert.equal(crypto.createHash('sha256').update(bytes).digest('hex'), file.sha256, file.path);
     assert.doesNotMatch(file.path, /(?:^|\/)(?:settings|channel-credentials|eac-user|service\.lock)\.json$/);
-    if (/\/web\/channels-[^/]+\.js$/.test(file.path)) {
-      assert.match(bytes.toString('utf8'), /t\.setup\?\.message\?\?a\("eac\.noLane"\)/, file.path);
+  }
+
+  // CHANNEL_FILES/EAC_FILES pin the bytes the runtime downloads. A file this
+  // distribution adapts is listed as such and is allowed to differ on disk;
+  // every other pinned file must match the vendored copy exactly.
+  const adapted = new Set(manifest.adaptations.map(row => row.path));
+  for (const file of [...CHANNEL_FILES, ...EAC_FILES]) {
+    // `omitted` entries may be exact paths or directory globs.
+    const isOmitted = manifest.omitted.some(pattern => pattern === file.path
+      || (pattern.endsWith('/**') && file.path.startsWith(pattern.slice(0, -2))));
+    if (isOmitted) continue;
+    const row = manifest.files.find(entry => entry.path === file.path);
+    assert.ok(row, `${file.path} missing from the snapshot manifest`);
+    // An adapted file's bytes and digest describe the distributed copy, so the
+    // pristine pin can only be compared against upstream, not against the disk.
+    if (!adapted.has(file.path)) {
+      if (file.bytes !== undefined) assert.equal(row.bytes, file.bytes, file.path);
+      assert.equal(row.sha256, file.sha256, file.path);
     }
   }
+
   const business = fs.readFileSync(path.join(dir, 'packages/standalone/channels/business.mjs'), 'utf8');
   for (const name of ['vault-data.js', 'vault-anchor.js']) assert.equal(fs.existsSync(path.join(dir, 'src', name)), false);
   const stub = fs.readFileSync(path.join(dir, 'src/vault.js'), 'utf8');
@@ -51,6 +64,14 @@ test('upstream runtime hashes match the declared snapshot and Google configurati
   assert.match(business, /var LOOMY_WECHAT_APP_ID = "";/);
   assert.doesNotMatch(business, /wx[0-9a-f]{16}/);
   assert.doesNotMatch(business, /OFM_LOOMY_WECHAT_APP_ID/);
+
+  // The Magpie guest adaptations must be in place.
+  const service = fs.readFileSync(path.join(dir, 'packages/standalone/service.mjs'), 'utf8');
+  assert.match(service, /magpieEngine = null/);
+  assert.match(service, /channelBusiness/);
+  assert.match(service, /credentialOf: eacCredential/);
+  assert.doesNotMatch(service, /magpieEngine = createMagpieEngine/);
+  assert.match(service, /listener\.port === requestedPort/);
 });
 
 test('managed metadata preserves native effort ids and declared image/context capabilities', () => {

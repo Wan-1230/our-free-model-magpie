@@ -1,7 +1,7 @@
 {
   "name": "magpie-our-free-model",
-  "version": "0.9.10",
-  "description": "Our Free Model for Magpie: free pools, automatic EAC setup, account management and accountless Cloudflare console",
+  "version": "1.0.0",
+  "description": "Our Free Model for Magpie: free pools, EAC and account channels, adapted to run inside the Magpie host",
   "type": "module",
   "main": "./index.mjs",
   "exports": {

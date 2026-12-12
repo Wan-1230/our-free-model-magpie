@@ -5,7 +5,8 @@
 > 账号渠道、EAC 授权流程、本地服务与管理界面来自原项目；这些功能的主要实现归原作者及其上游贡献者。
 > 本仓库新增 Magpie 供应商接口、自动服务管理、浏览器管理入口和兼容测试。
 
-版本 **0.9.10**，包名 **`magpie-our-free-model`**。正常安装只显示 **Our Free Model** 一个供应商，统一提供匿名/Kilo、EAC 与账号渠道。
+版本 **1.0.0**，包名 **`magpie-our-free-model`**。正常安装只显示 **Our Free Model** 一个供应商，统一提供匿名/Kilo、EAC 与账号渠道。
+内置原服务已升级到上游 **3.0.5**（提交 `301e103`）。
 插件图标使用 `assets/icon.png` 的无损 WebP 副本（像素和尺寸相同，满足 Magpie 的 1 MB 限制），随包加载，无需联网获取图标。
 
 [首次打开管理页面](#在-magpie-中打开管理页面) · [服务器访问](#服务器部署与浏览器控制台) · [页面打不开](#页面打不开时) · [更新](#更新已有版本) · [卸载清理](#卸载与自动清理)
@@ -67,7 +68,7 @@ magpie plugin add ./magpie-our-free-model
 | 功能 | 实现与位置 |
 |---|---|
 | 匿名 Zen 与 Kilo 免费池 | 统一供应商发现模型和推理，沿用原项目路由 |
-| 十三个账号渠道的实现 | CodeArts、CodeBuddy、WorkBuddy 国际版、LobsterAI、Qoder、Qoder 中国版、TRAE、Cline、Loomy、Raccoon、MiniMax Code、ZCode、Gemini；完整渠道包与默认登录配置直接来自原仓库 |
+| 十个账号渠道的实现 | LobsterAI、Qoder、Qoder 中国版、TRAE、Cline、Loomy、Raccoon、MiniMax Code、ZCode、Gemini；完整渠道包直接来自原仓库。上游 3.0.5 起不再提供 WorkBuddy/CodeBuddy/CodeArts，本插件沿用同一策略 |
 | 渠道登录、账号池、轮换和续期 | 原项目渠道后端与控制台；账号凭据只保存在本机 |
 | 签到/领取积分、模型开关、积分锁定、账本与备份 | 原控制台与渠道实现；供应商停用及模型停用会阻止实际调用 |
 | EAC 登录、Star 校验、资源池 | 自动安装原项目固定版本来源（也可指定本机目录），沿用原服务端授权；不修改服务端校验逻辑 |
@@ -89,6 +90,25 @@ magpie plugin add ./magpie-our-free-model
 跟进 EAC 网关迁移，更新私有来源下载的文件大小和 SHA-256，并验证带 `/eac` 路径前缀的授权、模型发现和签名推理。
 升级后完全退出并重启 Magpie；旧 EAC 授权可能需要在控制台重新完成 GitHub 登录和 Star 确认，无需删除账号数据。
 控制台显示的 **2.2.0** 是内置原服务版本，Magpie 插件包版本为 **0.9.10**。
+
+### 1.0.0 — 同步上游 3.0.5，作为 Magpie 客人运行
+
+内置原服务从 2.2.0 升到上游 **3.0.5**（标签 `v3.0.5`，提交 `301e103`）。
+
+- **角色反转**：上游 3.0.5 把自己当宿主，会内嵌并启动一个 Magpie 引擎（101.9 MB 二进制）。
+  本插件是 Magpie 的子进程，因此快照**不包含** `vendor/magpie/bin` 与 `src/engine-parts`，
+  并在 `service.mjs` 中不再构造 `magpieEngine`/`magpieModels`。控制台的“模型工作台”页面因此不可用，
+  其余账号渠道、免费池、EAC 与管理控制台照常。
+- **渠道注入已恢复**：3.0.5 移除了 `channelBusiness` 与 `eacCredential` 两个注入点，
+  改为由 `scripts/ofm-magpie-host-patch.mjs` 重新加回，Worker 仍加载经过 SHA-256 校验的下载包。
+- **修复了上游 3.0.5 的端口回归**：它丢失了 2.2.0 里的保护，会把一次临时端口竞争写死成新端口；
+  本版恢复了 `listener.port === requestedPort` 守卫。
+- **上游已官方修复的补丁全部删除**：内嵌 4xx 分类、工具块流式补全、续写容量估算、
+  TRAE 缓存计量、TRAE 对话设备号、free-lane 价格准入相关的旧补丁脚本与测试不再需要。
+- **渠道数量从 13 降到 10**：上游 3.0.5 起不再提供 WorkBuddy、CodeBuddy、CodeArts。
+- **仍不分发凭据材料**：`src/vault.js` 为空白 stub，`vault-data.js`/`vault-anchor.js` 不随包提供；
+  Google/微信内嵌 OAuth 默认值已清空。
+- 实机验证：服务正常启动，读取真实账号后得到 71 个渠道模型行（TRAE 26 个），10 个 provider 全部注册。
 
 0.9.10 修复 TRAE 将请求体大小限制或内嵌 4xx 放在成功状态响应体中时被误判为可重试服务器错误的问题。明确 HTTP 状态及授权、地域、限流和模型不可用判定保持优先。
 

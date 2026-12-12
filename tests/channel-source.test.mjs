@@ -38,27 +38,17 @@ test('original channel bundle: pinned origin, unchanged complete files, private 
   assert.ok(url.endsWith('/packages/standalone/channels/business.mjs'));
 });
 
-// The WorkBuddy INTL conversation-gate repair (issue #6 / upstream PR #377) is
-// applied as a patched sibling so the download SHA-256 pin in CHANNEL_FILES
-// keeps proving the pristine upstream bytes — the report's proposed approach of
-// rewriting that hash would fail integrity on every fresh install.
-const GATED_BUSINESS = `async send() {
-    headers.set("User-Agent", resolveUserAgent(this.product, options.model));
-    try {
-    }
-  }
-  async prepareCall() {
-    const messages = serializeMessages2(options.messages, imageUrls);
-    if (options.system !== void 0 && options.system.length > 0) {
-      messages.unshift({ role: "system", content: options.system });
-    }
-  }`;
+// Upstream 3.0.5 carries every channel-side correction, so the verified
+// download is loaded as-is: the SHA-256 pin in CHANNEL_FILES attests exactly
+// the bytes the Worker imports, and nothing is rewritten after verification.
+const PRISTINE_BUSINESS = `export const apply = () => {};
+`;
 
-test('anchor-bearing bundle: runtime loads a patched sibling and the pristine pin stays intact', async t => {
+test('verified bundle: the runtime loads the pinned bytes unchanged', async t => {
   const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'ofm-channels-gated-'));
   t.after(() => fs.rm(dataDir, { recursive: true, force: true }));
   const businessPath = 'packages/standalone/channels/business.mjs';
-  const pristine = Buffer.from(GATED_BUSINESS);
+  const pristine = Buffer.from(PRISTINE_BUSINESS);
   const contents = Object.fromEntries(CHANNEL_FILES.map(file => [file.path,
     file.path === businessPath ? pristine : Buffer.from(`fixture ${file.path}`)]));
   const dependencies = {
@@ -70,16 +60,13 @@ test('anchor-bearing bundle: runtime loads a patched sibling and the pristine pi
     },
   };
   const url = await channelBusinessUrl({ dataDir }, dependencies);
-  assert.ok(url.endsWith('/packages/standalone/channels/business.workbuddy-gated.mjs'), `expected gated sibling, got ${url}`);
+  assert.ok(url.endsWith('/packages/standalone/channels/business.mjs'), `expected the pinned bundle, got ${url}`);
   const directory = path.join(dataDir, 'runtime', `channels-${CHANNEL_COMMIT}`);
-  // The loaded sibling carries both gates.
-  const gated = await fs.readFile(path.join(directory, 'packages/standalone/channels/business.workbuddy-gated.mjs'), 'utf8');
-  assert.match(gated, /X-Conversation-ID/);
-  assert.match(gated, /You are a helpful assistant\./);
-  // This fixture omits the Trae region, so its independent patch safely no-ops.
-  // The pinned pristine file is byte-for-byte the downloaded upstream bundle.
+  // The loaded file is byte-for-byte the downloaded upstream bundle, and no
+  // rewritten sibling is produced any more.
   assert.deepEqual(await fs.readFile(path.join(directory, businessPath)), pristine);
-  // Re-invocation reuses the sibling without re-downloading or rewriting it.
+  await assert.rejects(fs.readFile(path.join(directory, 'packages/standalone/channels/business.workbuddy-gated.mjs')));
+  // Re-invocation reuses the cache without re-downloading.
   const again = await channelBusinessUrl({ dataDir }, { ...dependencies, fetch() { throw new Error('must reuse cache'); } });
   assert.equal(again, url);
 });

@@ -51,6 +51,7 @@
 
 import { CODE, UpstreamError, classifyFailure, classifyStreamFailure, readHead, readSse, replayStream, sniffBody, transportCause } from './http.js'
 import { egressFetch } from './egress.js'
+import { canAutoRouteLocal, localDirectFetch, managedLocalAt } from './local-models.js'
 import { chatEndpoint, defaultHeaders, getProvider, modelsEndpoint, providerModelId } from './providers/index.js'
 import { displayModelName } from './catalog.js'
 
@@ -166,9 +167,13 @@ function authUsable(provider, setting) {
 }
 
 /** The ids a provider should be served with, and where that list came from. */
-function modelIdsFor(provider, setting) {
+function modelIdsFor(provider, setting, managed) {
   const override = stringList(setting?.models)
   if (override.length > 0) return { ids: override, source: 'static' }
+  if (Array.isArray(managed?.catalog)) {
+    const ids = stringList(managed.catalog.filter(canAutoRouteLocal).map(row => row.modelId)).slice(0, 300)
+    return { ids, source: 'discovered' }
+  }
   // `discovered` is the optional cache a listing round writes back (see
   // `fetchProviderModels`): rows built from it are the only ones marked
   // 'discovered', so a picker can tell a live roster from a configured one.
@@ -197,10 +202,13 @@ function stringList(value) {
  * carry no context window, and none carries an output ceiling — the registry
  * records ids and published capacities, not a serving contract).
  */
-function entryOf(provider, modelId, source) {
+function entryOf(provider, modelId, source, managed, evidence) {
   const row = provider.models.find(model => model.id === modelId) ?? null
   const contextWindow = number(row?.contextWindow) ?? DEFAULT_CONTEXT_WINDOW
-  const label = text(row?.name) !== '' ? text(row.name) : displayModelName(modelId)
+  const label = text(evidence?.displayName) || text(row?.name) || displayModelName(modelId)
+  const reportedVision = evidence?.capabilities?.vision
+  const visionEvidence = typeof reportedVision === 'boolean' ? reportedVision :
+    typeof row?.vision === 'boolean' ? row.vision : null
   return {
     id: providerModelId(provider.id, modelId),
     name: `${provider.name} ${label}`,
@@ -208,7 +216,9 @@ function entryOf(provider, modelId, source) {
     providerId: provider.id,
     modelId,
     format: provider.format,
-    vision: row?.vision === true,
+    vision: row?.vision === true || reportedVision === true,
+    visionEvidence,
+    c10Local: managed !== null && evidence?.scope !== 'remote',
     reasoning: row?.reasoning !== false,
     contextWindow,
     maxOutput: Math.min(DEFAULT_MAX_OUTPUT, contextWindow),
@@ -246,8 +256,10 @@ export function buildAggregateCatalog(config) {
     // answer; the registry's placeholder hosts and Azure-without-a-deployment
     // stay out until the user supplies a real base URL.
     if (effectiveChatUrl(provider, setting) === null) continue
-    const { ids, source } = modelIdsFor(provider, setting)
-    for (const modelId of ids) entries.push(entryOf(provider, modelId, source))
+    const managed = managedLocalAt(provider.id, setting, effectiveBaseUrl(provider, setting))
+    const evidence = new Map(Array.isArray(managed?.catalog) ? managed.catalog.filter(isRecord).map(row => [row.modelId, row]) : [])
+    const { ids, source } = modelIdsFor(provider, setting, managed)
+    for (const modelId of ids) entries.push(entryOf(provider, modelId, source, managed, evidence.get(modelId)))
   }
   return entries
 }
@@ -267,7 +279,7 @@ export function isAggregateEntry(entry) {
  *
  * @param {object} config - the plugin settings' `aggregate` section
  * @param {string} providerId - a registry provider id
- * @returns {{providerId:string, provider:object, apiKey:string, baseUrl:string, format:string, wire:string, chatUrl:string, modelsUrl:string|null, headers:Record<string,string>}}
+ * @returns {{providerId:string, provider:object, apiKey:string, baseUrl:string, format:string, wire:string, chatUrl:string, modelsUrl:string|null, headers:Record<string,string>, managedLocal:boolean}}
  */
 export function resolveProvider(config, providerId) {
   const id = text(providerId)
@@ -286,14 +298,16 @@ export function resolveProvider(config, providerId) {
   if (provider.auth.kind === 'apiKey' && apiKey === '') {
     throw new UpstreamError(`"${provider.name}" needs an API key: paste one in the aggregate settings (the provider issues them at ${provider.auth.url})`, CODE.credential)
   }
-  const baseUrl = effectiveBaseUrl(provider, setting)
+  const base = effectiveBaseUrl(provider, setting)
+  const managed = managedLocalAt(provider.id, setting, base)
+  const baseUrl = managed?.baseUrl ?? base
   if (baseUrl === '') {
     throw new UpstreamError(`"${provider.name}" has no base URL of its own — set one in the aggregate settings`, CODE.client)
   }
   if (hasPlaceholder(baseUrl)) {
     throw new UpstreamError(`"${provider.name}"'s base URL still carries a registry placeholder — set the real URL in the aggregate settings`, CODE.client)
   }
-  const chatUrl = effectiveChatUrl(provider, setting)
+  const chatUrl = managed ? baseUrl + '/chat/completions' : effectiveChatUrl(provider, setting)
   if (chatUrl === null) {
     throw new UpstreamError(`"${provider.name}" has no usable ${provider.format} endpoint`, CODE.client)
   }
@@ -309,7 +323,8 @@ export function resolveProvider(config, providerId) {
     format: provider.format,
     wire: WIRE_BY_FORMAT[provider.format],
     chatUrl,
-    modelsUrl: effectiveModelsUrl(provider, setting),
+    modelsUrl: managed ? baseUrl + '/models' : effectiveModelsUrl(provider, setting),
+    managedLocal: !!managed,
     headers,
   }
 }
@@ -383,12 +398,16 @@ export async function fetchProviderModels(config, providerId, { signal, timeoutM
   const onCallerAbort = () => { callerAborted = true; controller.abort() }
   signal?.addEventListener('abort', onCallerAbort, { once: true })
   try {
-    const response = await egressFetch(resolved.modelsUrl, {
+    const fetch = resolved.managedLocal ? localDirectFetch : egressFetch
+    const response = await fetch(resolved.modelsUrl, {
       headers: { ...resolved.headers, accept: 'application/json' },
       redirect: 'error',
       signal: controller.signal,
     })
-    if (!response.ok) return null
+    if (!response.ok) {
+      await response.body?.cancel().catch(() => {})
+      return null
+    }
     const body = await response.text()
     let payload
     try { payload = JSON.parse(body) } catch { return null }
@@ -433,7 +452,8 @@ export async function testProvider(config, providerId, { signal, timeoutMs = LIS
   const onCallerAbort = () => { callerAborted = true; controller.abort() }
   signal?.addEventListener('abort', onCallerAbort, { once: true })
   try {
-    const response = await egressFetch(resolved.modelsUrl, {
+    const fetch = resolved.managedLocal ? localDirectFetch : egressFetch
+    const response = await fetch(resolved.modelsUrl, {
       headers: { ...resolved.headers, accept: 'application/json' },
       redirect: 'error',
       signal: controller.signal,
@@ -497,12 +517,12 @@ function modelIdsFrom(payload) {
  * POST one streaming completion to the provider and push raw SSE `data:`
  * payloads to `onData`.
  *
- * Mirrors `postKiloStreamed`'s contract exactly: the body is posted as given —
- * a plain object gets `stream:true` forced, because this is the streaming wire
- * and a caller that forgot the flag would otherwise collect the JSON fallback —
- * the response's shape, not its Content-Type, decides how it is read, and the
- * caller's signal is the only deadline owner besides the shared readers' idle
- * budget.
+ * Catalog ids include the provider namespace; the provider only accepts its
+ * own bare model id. When modelId is supplied it overrides body.model for
+ * object and serialized JSON bodies alike. Routed bodies get `stream:true`;
+ * a serialized body without modelId is posted as given. The response's shape,
+ * not its Content-Type, decides how it is read, and the caller's signal is
+ * the only deadline owner besides the shared readers' idle budget.
  *
  * A JSON answer to a streamed request is normalised into the frame sequence
  * the row's wire decodes: chat chunks for `chat`, Anthropic events for
@@ -511,37 +531,94 @@ function modelIdsFrom(payload) {
  * @param {object} options
  * @param {object} options.config - the plugin settings' `aggregate` section
  * @param {string} options.providerId - registry provider id
- * @param {string} [options.modelId] - the bare model id, used to label synthesised frames
+ * @param {string} [options.modelId] - the bare outbound model id and label for synthesised frames
  * @param {object|string} options.body - the request body the caller built for this wire
+ * @param {string} [options.session] - the stable upstream session id for this conversation; rides `x-session-id` so a provider that keeps per-session state cannot merge concurrent conversations
  * @param {AbortSignal} [options.signal]
  * @param {(payload: string) => void} options.onData - one `data:` payload, in order
  * @param {number} [options.timeoutMs] - idle budget handed to the shared readers
  * @returns {Promise<{status:number}>}
  */
-export async function postAggregateStreamed({ config, providerId, modelId, body, signal, onData, timeoutMs = TURN_TIMEOUT_MS }) {
+export async function postAggregateStreamed({ config, providerId, modelId, body, session, signal, onData, timeoutMs = TURN_TIMEOUT_MS }) {
   const resolved = resolveProvider(config, providerId)
   const model = text(modelId)
-  const bodyText = typeof body === 'string' ? body : JSON.stringify({ ...body, stream: true })
+  let outbound = body
+  if (typeof outbound === 'string' && model !== '') {
+    try { outbound = JSON.parse(outbound) }
+    catch { throw new UpstreamError('aggregate request body is not valid JSON', CODE.client) }
+    if (!isRecord(outbound)) throw new UpstreamError('aggregate request body must be a JSON object', CODE.client)
+  }
+  const bodyText = typeof outbound === 'string' ? outbound
+    : JSON.stringify({ ...outbound, ...(model === '' ? {} : { model }), stream: true })
+  return postCompatibleStreamed({
+    url: resolved.chatUrl,
+    headers: {
+      ...resolved.headers,
+      // The provider's gateway either ignores this or uses it to keep this
+      // conversation's state separate from concurrent ones on the same key —
+      // the free lane's session dimension, without its fingerprint family.
+      ...(text(session) === '' ? {} : { 'x-session-id': text(session) }),
+    },
+    body: bodyText,
+    model,
+    wire: resolved.wire,
+    signal,
+    onData,
+    timeoutMs,
+    secret: resolved.apiKey,
+    label: resolved.provider.name,
+    fetch: resolved.managedLocal ? localDirectFetch : egressFetch,
+  })
+}
+
+/**
+ * POST one streaming completion to a resolved endpoint and push raw SSE `data:`
+ * payloads to `onData`.
+ *
+ * The lane-neutral core `postAggregateStreamed` shares with the extension
+ * channels: the URL, headers, body and wire are already decided by the caller
+ * (the aggregate resolver, or an extension's `prepareChat`); this layer owns
+ * the transport discipline — body-shape sniffing, head replay, the idle
+ * deadline, the JSON-answer fold into the row's wire's frame sequence — and
+ * the credential scrubbing (`secret`) on every refusal message.
+ *
+ * @param {object} options
+ * @param {string} options.url - absolute endpoint
+ * @param {Record<string, string>} options.headers - complete header set
+ * @param {string} options.body - serialized request body (`stream: true` included)
+ * @param {string} [options.model] - the bare outbound model id, labelling synthesised frames
+ * @param {'chat'|'messages'|'responses'} [options.wire='chat']
+ * @param {AbortSignal} [options.signal]
+ * @param {(payload: string) => void} options.onData
+ * @param {number} [options.timeoutMs]
+ * @param {string} [options.secret] - the credential scrubbed from refusal text
+ * @param {string} [options.label] - the lane name in error messages
+ * @param {typeof egressFetch} [options.fetch] - transport selected by the lane resolver
+ */
+export async function postCompatibleStreamed({ url, headers, body, model = '', wire = 'chat', signal, onData, timeoutMs = TURN_TIMEOUT_MS, secret = '', label = 'the provider', fetch = egressFetch }) {
   let response
   try {
-    response = await egressFetch(resolved.chatUrl, {
+    response = await fetch(url, {
       method: 'POST',
-      headers: { ...resolved.headers, accept: 'text/event-stream' },
-      body: bodyText,
+      headers: {
+        ...headers,
+        accept: 'text/event-stream',
+      },
+      body,
       redirect: 'error',
       signal,
     })
   } catch (error) {
     if (signal?.aborted === true || error?.name === 'AbortError') throw new UpstreamError('request aborted', CODE.aborted)
     throw new UpstreamError(
-      `model request to ${resolved.provider.name} failed: ${redact(error?.message ?? error, resolved.apiKey)}${transportCause(error)}`,
+      `model request to ${label} failed: ${redact(error?.message ?? error, secret)}${transportCause(error)}`,
       CODE.transport)
   }
 
   const setRetry = retryAfterMs(response)
   if (!response.ok) {
     const refusal = await response.text().catch(() => '')
-    throw classifyUpstream(response.status, refusal, setRetry, resolved.apiKey)
+    throw classifyUpstream(response.status, refusal, setRetry, secret)
   }
   if (response.body === null) throw new UpstreamError('model stream returned no body', CODE.empty)
 
@@ -552,7 +629,7 @@ export async function postAggregateStreamed({ config, providerId, modelId, body,
     // Raw payloads, straight through: the wire's own decoder reads them, so
     // nothing is rewritten between the provider and the harness.
     await readSse(replayStream(head), onData, signal, timeoutMs)
-    return { status: response.status }
+    return { status: response.status, streamed: true }
   }
 
   // A provider that answered a stream request with one JSON document. Fold the
@@ -573,7 +650,7 @@ export async function postAggregateStreamed({ config, providerId, modelId, body,
   rawText += head.decoder.decode()
   let payload
   try {
-    payload = JSON.parse(redact(rawText, resolved.apiKey))
+    payload = JSON.parse(redact(rawText, secret))
   } catch {
     // A 200 body that is not JSON is a hop speaking for the provider. Markup is
     // a front proxy (a WAF page, a CDN error), and replaying the identical body
@@ -583,13 +660,13 @@ export async function postAggregateStreamed({ config, providerId, modelId, body,
         `the provider's front proxy answered HTTP ${response.status} with an HTML error page`,
         CODE.client, { status: response.status })
     }
-    throw new UpstreamError(`unexpected non-stream response: ${redact(rawText, resolved.apiKey).slice(0, 200)}`, CODE.server, { status: response.status })
+    throw new UpstreamError(`unexpected non-stream response: ${redact(rawText, secret).slice(0, 200)}`, CODE.server, { status: response.status })
   }
   if (payload?.error !== undefined || payload?.type === 'error') {
-    throw classifyUpstream(response.status, rawText, setRetry, resolved.apiKey)
+    throw classifyUpstream(response.status, rawText, setRetry, secret)
   }
-  for (const frame of synthesisedFrames(resolved.wire, payload, model)) onData(frame)
-  return { status: response.status }
+  for (const frame of synthesisedFrames(wire, payload, model)) onData(frame)
+  return { status: response.status, streamed: false }
 }
 
 /**
@@ -618,8 +695,12 @@ function chatFrames(payload, model) {
   }
   const content = typeof message.content === 'string' ? message.content
     : Array.isArray(message.content) ? message.content.map(part => (typeof part?.text === 'string' ? part.text : '')).join('') : ''
-  if (content !== '') {
+  const refusal = typeof message.refusal === 'string' ? message.refusal : ''
+  if (content !== '' && content !== refusal) {
     frames.push(JSON.stringify({ ...head, choices: [{ index: 0, delta: { role: 'assistant', content }, finish_reason: null }] }))
+  }
+  if (refusal !== '') {
+    frames.push(JSON.stringify({ ...head, choices: [{ index: 0, delta: { role: 'assistant', refusal }, finish_reason: null }] }))
   }
   let index = 0
   for (const call of Array.isArray(message.tool_calls) ? message.tool_calls : []) {
@@ -701,8 +782,25 @@ function responsesFrames(payload, model) {
     }
     if (type === 'message') {
       const content = Array.isArray(item?.content) ? item.content : []
-      const delta = content.map(part => (typeof part?.text === 'string' ? part.text : '')).join('')
-      if (delta !== '') frames.push(JSON.stringify({ type: 'response.output_text.delta', item_id: text(item?.id), output_index: outputIndex, delta }))
+      const refusalTexts = new Set(content
+        .filter(part => part?.type === 'refusal' && typeof part.refusal === 'string' && part.refusal !== '')
+        .map(part => part.refusal))
+      const emittedRefusals = new Set()
+      const emitRefusal = delta => {
+        if (delta === '' || emittedRefusals.has(delta)) return
+        emittedRefusals.add(delta)
+        frames.push(JSON.stringify({ type: 'response.refusal.delta', item_id: text(item?.id), output_index: outputIndex, delta }))
+      }
+      for (const part of content) {
+        if (part?.type === 'refusal') {
+          emitRefusal(typeof part.refusal === 'string' ? part.refusal : '')
+          continue
+        }
+        const delta = typeof part?.text === 'string' ? part.text : ''
+        if (delta === '') continue
+        if (refusalTexts.has(delta)) emitRefusal(delta)
+        else frames.push(JSON.stringify({ type: 'response.output_text.delta', item_id: text(item?.id), output_index: outputIndex, delta }))
+      }
       return
     }
     if (type === 'function_call') {

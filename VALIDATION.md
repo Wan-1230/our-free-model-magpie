@@ -1,4 +1,43 @@
-# Validation — 0.9.1
+# Validation — 1.0.0
+
+## Upstream 3.0.5 upgrade - 2026-12-13
+
+- Replaced the 2.2.0 snapshot with upstream **3.0.5** (`v3.0.5`,
+  `301e10333e1bd86fbe6fbaf086641842a82c9ee7`), 163 closure files plus assets.
+  `vendor/ofm/UPSTREAM.json` records every shipped file's byte count and
+  SHA-256; a test re-reads all of them from disk.
+- Removed the engine: `vendor/magpie/bin` (101.9 MB) and `src/engine-parts`
+  (42.1 MB) are not in the snapshot. `service.mjs` no longer constructs
+  `magpieEngine`/`magpieModels`, so no nested Magpie can start. Confirmed by
+  booting the service: it reached a listening port with no engine process.
+- Restored two injection points 3.0.5 dropped (`channelBusiness`,
+  `eacCredential`) and the port-ratchet guard it regressed. The guard was a real
+  behavioural regression: 3.0.5 wrote the bound port on every start, so one
+  transient bind race replaced the configured port permanently. The existing
+  `port-persistence` test caught it and passes again.
+- Deleted twelve obsolete patch scripts and three obsolete tests: upstream now
+  ships those fixes itself, so keeping the transforms would only add no-op
+  failure modes.
+- Credential hygiene re-verified by scanning the entire snapshot for Google
+  client secrets, WeChat app ids, JWTs, private keys and Cloud-IDE tokens:
+  zero matches. `src/vault.js` is an empty stub; the sealed shards are absent.
+- Channel download pins were recomputed against the 3.0.5 tree; all six files
+  were re-fetched from `raw.githubusercontent.com` and matched byte-for-byte.
+
+Recorded checks:
+
+```text
+npm run check     -> plugin contract OK
+npm test          -> 226 passed, 0 failed, 14 skipped
+```
+
+A real boot against this machine's account directory registered all ten channel
+providers and published 71 channel model rows (26 TRAE). The 14 skips are the
+pre-existing opt-in live/host suites; they were not run in this pass.
+
+Not verified in this run: live inference through every provider, EAC GitHub
+authorization, and the Cloudflare remote console. Those need real credentials
+and network conditions outside this change.
 
 ## Upstream standalone/core/channel refresh - 2026-10-14
 

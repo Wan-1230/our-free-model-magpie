@@ -3,14 +3,14 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 
-export const EAC_COMMIT = '9e6121802ab5b87e379a07141e94e36482809147';
+export const EAC_COMMIT = '301e10333e1bd86fbe6fbaf086641842a82c9ee7';
 // Original standalone entry point and its dependencies, unchanged. The shared
 // gateway material stays in the user's private runtime cache, outside the package.
 export const EAC_FILES = Object.freeze([
-  { path: 'src/vault.js', bytes: 9942, sha256: '6f9d5dce4af5dc504991af32b46cd3b76dd0c587fcacb35cc6245a518201c021' },
-  { path: 'src/vault-data.js', bytes: 566, sha256: 'c5d33a4607a8834615da00c32daa81899bb73f6096bc0a2b0b74f45ba4232f57' },
-  { path: 'src/vault-anchor.js', bytes: 192, sha256: '0ac4dfb79cc037af8a0c568eaa067bfac0402ac84030cb3ad709a7feaafae7f6' },
-  { path: 'LICENSE', bytes: 1068, sha256: '4d5f97c83545b2159926df06d3210a266d2b7f900e27f7b3e8e576caf753e828' },
+  { path: 'src/vault.js', bytes: 9969, sha256: '9ee2cd231f9642883485787832ea82c6411c062ba276e70cc770cff3a464f186' },
+  { path: 'src/vault-data.js', bytes: 546, sha256: 'd6f11f1b4d7bcf854d6f8edb606b310734ddc880976ad2b00798fefb2add11df' },
+  { path: 'src/vault-anchor.js', bytes: 192, sha256: 'a50dcd7bfe2092d09d5bae4849a06b428e531cec72681de048bffdde998e4e9e' },
+  { path: 'LICENSE', bytes: 82740, sha256: '7dcb184937bbb14e3311f383cf6a3adbe84b95f1a66323eb36d00f8e7b522cd1' },
 ].map(Object.freeze));
 const PACKAGE = '{"private":true,"type":"module"}\n';
 const installs = new Map();

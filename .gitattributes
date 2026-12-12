@@ -1,0 +1,9 @@
+# Hash-pinned runtimes must keep their published bytes.
+#
+# vendor/ofm/UPSTREAM.json records a SHA-256 per file as fetched from upstream.
+# With core.autocrlf=true (the Git for Windows default) a checkout rewrites LF
+# to CRLF and every recorded hash stops matching, so `npm test` fails on a
+# pristine clone. These paths are byte-exact snapshots, not hand-edited source.
+vendor/ofm/** -text
+assets/icon.png -text
+assets/icon.webp -text

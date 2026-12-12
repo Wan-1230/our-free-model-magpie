@@ -1,12 +1,14 @@
 [
-  "_ofm-provider-list-D9WP3xjp.js",
+  "_ofm-shared-client-C_I7vpMB.js",
+  "agent-access-drawer-GAzQnkAn.js",
   "app.css",
   "app.js",
-  "channels-CQJ5sFg_.js",
-  "loader-circle-BGKf-mYU.js",
-  "models-8lE4ufFd.js",
-  "search-RZVy3Eoo.js",
-  "settings-Cq1Y-v4k.js",
-  "usage-SUrY-tWU.js",
-  "x-CzfajR1e.js"
+  "channels-rrifHTjD.js",
+  "local-models-CuMAqC_8.js",
+  "models-CukOfJC7.js",
+  "multimodal-studio-Dm42fZIj.js",
+  "settings-CAesmTim.js",
+  "sliders-horizontal-DNbjUrIs.js",
+  "usage-BZg0gYZl.js",
+  "visibility-data-BYDZhxet.js"
 ]
